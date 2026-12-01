@@ -2,8 +2,8 @@
 
 **You own the skill's voice.**
 
-1. Use the **create-skill** skill (Cursor's built-in for authoring SKILL.md files).
-2. Validate the skill: frontmatter has `name` and `description`, referenced files exist, cross-skill links resolve.
+1. Write `SKILL.md` directly with `name` and `description` frontmatter. A project skill goes in `.omp/skills/<name>/`, a user skill in `$(omp config path)/skills/<name>/` (opt-in). Its other files sit beside it, addressed as `skill://<name>/<path>`.
+2. Validate the skill: frontmatter has `name` and `description`, referenced files exist, cross-skill links resolve, `omp skill list --json` lists it, and `read skill://<name>` opens it.
 3. Test cases if structural. Skip if subjective.
 4. Run **Opening a PR**.
 

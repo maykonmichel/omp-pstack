@@ -1,7 +1,7 @@
 ---
 name: typescript-best-practices
 description: TypeScript best practices. Use when reading or editing any .ts or .tsx file.
-paths: ["**/*.ts", "**/*.tsx"]
+globs: ["**/*.ts", "**/*.tsx"]
 disable-model-invocation: true
 ---
 
@@ -28,4 +28,4 @@ Apply the **type-system-discipline** principle skill first.
 | Real tests | Don't mock what you can run. Prefer the framework's real test primitives with leak/disposable checks, and verify UI in a running build. Mock only what you can't run locally. |
 | Structured telemetry | Prefer structured logger diagnostics with enough context to debug from an id. No `console.log` in shipped code. |
 
-Examples: `references/patterns.md`.
+Examples: `skill://typescript-best-practices/references/patterns.md`.
