@@ -82,7 +82,10 @@ now=$(date +%s)
 echo "# base: $base"
 printf "SIZE\tAGE\tMERGED\tDIRTY\tREMOTE\tPR\tACTIVITY\tBUCKET\tWORKTREE\n"
 
-git worktree list --porcelain | awk '/^worktree /{print substr($0, 10)}' | while IFS= read -r wt; do
+# Each worktree comes with its lock flag, yes or no, ahead of the path so a
+# path with spaces stays whole.
+git worktree list --porcelain | awk '/^worktree /{ if (wt != "") print lk "\t" wt; wt = substr($0, 10); lk = "no" }
+	/^locked/{ lk = "yes" } END { if (wt != "") print lk "\t" wt }' | while IFS=$'\t' read -r locked wt; do
 	[ "$wt" = "$main_wt" ] && continue
 
 	size=$(du -sh "$wt" 2>/dev/null | awk '{print $1}')
@@ -124,10 +127,10 @@ git worktree list --porcelain | awk '/^worktree /{print substr($0, 10)}' | while
 	[ "$wt" = "$cur_wt" ] && act=active
 
 	case "$dirty" in wip:*) bucket=hold-wip ;; *)
-		case "$pr" in */open|*/draft) bucket=hold-open-pr ;; *)
+		case "$locked:$pr" in yes:*) bucket=hold-locked ;; */open|*/draft) bucket=hold-open-pr ;; *)
 			if [ "$act" != inactive ]; then bucket=verify-recent-chat
 			elif [ "$dirty" != clean ] || [ "$pr" = "?" ]; then bucket=review
-			elif [ "$merged" = YES ] || [ "$pr" != "-" ]; then bucket=safe
+			elif [ "$merged" = YES ] || [[ "$pr" == */merged ]]; then bucket=safe
 			else bucket=review; fi ;;
 		esac ;;
 	esac

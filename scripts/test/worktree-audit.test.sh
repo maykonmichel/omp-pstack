@@ -6,14 +6,16 @@
 #
 # Usage: bash scripts/test/worktree-audit.test.sh
 #
-# Verdict vocabulary (the BUCKET column): hold-wip, hold-open-pr,
-# verify-recent-chat, review and safe. Only safe marks a removal candidate.
-# In most runs gh answers an empty PR list, so the lookup works and PR is "-".
-# Then the most permissive verdict upstream allows is safe, for a merged and
-# clean worktree with no chat in the last four days. So the inactive, merged
-# and clean worktrees (1) and (7) must get safe, and no row may get a verdict
-# more permissive than upstream gave the same row with no recent chat. When gh
-# fails, answers non-JSON or is missing, PR is "?" and no row may be safe.
+# Verdict vocabulary (the BUCKET column): hold-wip, hold-locked, hold-open-pr,
+# verify-recent-chat, review and safe. Only safe marks a removal candidate, and
+# it needs MERGED=YES or a merged PR. In most runs gh answers one closed and one
+# merged PR, so the lookup works and every other branch shows PR "-". Then the
+# most permissive verdict upstream allows is safe, for a merged and clean
+# worktree with no chat in the last four days. So the inactive, merged and clean
+# worktrees (1) and (7) must get safe, and no row may get a verdict more
+# permissive than upstream gave the same row with no recent chat. A locked
+# worktree always holds. When gh fails, answers non-JSON or is missing, PR is
+# "?" and no row may be safe.
 set -u
 
 here=$(cd "$(dirname "$0")/../.." && pwd -P) || exit 1
@@ -29,10 +31,14 @@ export GIT_AUTHOR_NAME=audit GIT_AUTHOR_EMAIL=audit@example.invalid
 export GIT_COMMITTER_NAME=audit GIT_COMMITTER_EMAIL=audit@example.invalid
 
 # Forge CLIs, so nothing reaches the network. origin always fails, so gh
-# decides. In ok/ gh answers an empty PR list, in fail/ it fails, and in
-# garbage/ it answers non-JSON. absent/ links only the tools the audit runs.
+# decides. In ok/ gh answers a closed PR for wt-closed and a merged PR for
+# wt-squashed, in fail/ it fails, and in garbage/ it answers non-JSON. absent/
+# links only the tools the audit runs.
 mkdir "$T/ok" "$T/fail" "$T/garbage" "$T/absent" || exit 1
-printf '#!/bin/sh\necho "[]"\n' > "$T/ok/gh"
+cat > "$T/ok/gh" <<'EOF'
+#!/bin/sh
+echo '[{"number":1,"state":"CLOSED","headRefName":"wt-closed"},{"number":2,"state":"MERGED","headRefName":"wt-squashed"}]'
+EOF
 printf '#!/bin/sh\nexit 1\n' > "$T/fail/gh"
 printf '#!/bin/sh\necho "not json"\n' > "$T/garbage/gh"
 for d in ok fail garbage; do cp "$T/fail/gh" "$T/$d/origin" && chmod +x "$T/$d/gh" "$T/$d/origin" || exit 1; done
@@ -62,14 +68,26 @@ add "$T/wt-malformed" wt-malformed # INACTIVE is not a valid status
 add "$T/wt-mixed" wt-mixed         # an inactive row, then an active row
 add "$T/wt-flipped" wt-flipped     # an active row, then an inactive row
 add "$T/wt-unmerged" wt-unmerged   # a commit main lacks, inactive
+add "$T/wt-closed" wt-closed       # (a) a commit main lacks, PR closed, inactive
+add "$T/wt-squashed" wt-squashed   # (b) squash-merged into main, PR merged, inactive
+add "$T/wt-locked" wt-locked       # (c) locked, inactive
+add "$T/wt locked" wt-locked-2     # (c) locked with a reason, spaces in the path, inactive
 echo edit >> "$T/wt-edits/README"
 echo notes > "$T/wt-untracked/notes"
-echo more > "$T/wt-unmerged/more" && git -C "$T/wt-unmerged" add more \
-	&& git -C "$T/wt-unmerged" commit -q -m more || exit 1
+
+# commit <worktree> <file>: one commit main lacks.
+commit() { echo "$2" > "$1/$2" && git -C "$1" add "$2" && git -C "$1" commit -q -m "$2" || exit 1; }
+commit "$T/wt-unmerged" more
+commit "$T/wt-closed" closed
+commit "$T/wt-squashed" squashed
+git -C "$main" merge -q --squash wt-squashed >/dev/null && git -C "$main" commit -q -m "squash wt-squashed" || exit 1
+git -C "$main" worktree lock "$T/wt-locked" \
+	&& git -C "$main" worktree lock --reason "held by a session" "$T/wt locked" || exit 1
 
 # The main worktree is marked inactive too and must still never be listed.
 {
 	printf '%s\tinactive\n' "$T/wt" "$T/wt-edits" "$T/wt-untracked" "$T/with spaces/wt 7" "$T/wt-unmerged" "$main"
+	printf '%s\tinactive\n' "$T/wt-closed" "$T/wt-squashed" "$T/wt-locked" "$T/wt locked"
 	echo
 	printf '%s\tactive\n' "$T/wt-active"
 	printf '%s\tunknown\n' "$T/wt-unknown"
@@ -106,16 +124,17 @@ expect() {
 	if [ "$got" = "$3" ]; then ok "$1"; else not_ok "$1: got '$got', want '$3'"; fi
 }
 
-# bounded <case>: safe needs ACTIVITY inactive, DIRTY clean and a known PR
-# state, and no row is more permissive than upstream's rule with no recent chat
-# (wip holds, an open or draft PR holds, merged or any PR is safe, the rest is
-# review). Upstream showed a failed lookup as "-", so "?" counts as "-" there.
+# bounded <case>: safe needs ACTIVITY inactive, DIRTY clean, a known PR state,
+# and MERGED=YES or a merged PR. No row is more permissive than upstream's rule
+# with no recent chat (wip holds, an open or draft PR holds, merged or any PR is
+# safe, the rest is review). Upstream showed a failed lookup as "-", so "?"
+# counts as "-" there.
 bounded() {
 	if awk -F'\t' 'function perm(b) { return b == "safe" ? 2 : b == "review" ? 1 : 0 }
 		NR > 2 {
 			pr = $6 == "?" ? "-" : $6
 			up = $4 ~ /^wip:/ ? "hold-wip" : pr ~ /\/(open|draft)$/ ? "hold-open-pr" : ($3 == "YES" || pr != "-") ? "safe" : "review"
-			if (perm($8) > perm(up) || ($8 == "safe" && ($7 != "inactive" || $4 != "clean" || $6 == "?"))) bad++
+			if (perm($8) > perm(up) || ($8 == "safe" && ($7 != "inactive" || $4 != "clean" || $6 == "?" || ($3 != "YES" && $6 !~ /\/merged$/)))) bad++
 		}
 		END { exit (bad > 0) }' <<<"$out"
 	then ok "$1"; else not_ok "$1"; fi
@@ -136,8 +155,7 @@ pr_all() {
 # From outside any worktree, with a relative --activity path and the repo path argument.
 run ok "$T" --activity activity.tsv "$main"
 layout "nine columns, one row per linked worktree, main never listed"
-pr_all "a working lookup with no PR shows - on every row" -
-bounded "no verdict beyond upstream's, and safe only when inactive and clean"
+bounded "no verdict beyond upstream's, and safe only when inactive, clean and merged"
 expect "(1) merged, clean, inactive is safe" "$T/wt" "YES clean - inactive safe"
 expect "(2) tracked edits are held" "$T/wt-edits" "YES wip:1 - inactive hold-wip"
 expect "(3) untracked files are never safe" "$T/wt-untracked" "YES scratch:1 - inactive review"
@@ -150,6 +168,10 @@ expect "a malformed status reads as unknown" "$T/wt-malformed" "YES clean - unkn
 expect "an active row outranks an earlier inactive row for the same path" "$T/wt-mixed" "YES clean - active verify-recent-chat"
 expect "an active row outranks a later inactive row for the same path" "$T/wt-flipped" "YES clean - active verify-recent-chat"
 expect "inactive alone does not make unmerged work safe" "$T/wt-unmerged" "no clean - inactive review"
+expect "(a) a closed PR on unmerged work is review, never safe" "$T/wt-closed" "no clean #1/closed inactive review"
+expect "(b) a merged PR on a squash-merged branch is safe" "$T/wt-squashed" "no clean #2/merged inactive safe"
+expect "(c) a locked worktree holds" "$T/wt-locked" "YES clean - inactive hold-locked"
+expect "(c) a lock with a reason holds a path with spaces" "$T/wt locked" "YES clean - inactive hold-locked"
 first=$out
 
 # A pipe is read once, so every worktree still sees its row.
@@ -167,6 +189,7 @@ expect "other worktrees keep their rows" "$T/wt" "YES clean - inactive safe"
 run ok "$T" "$main"
 layout "no --activity keeps the layout"
 unknown_all "no --activity: every worktree is unknown, none safe"
+expect "no --activity: a lock outranks unknown activity" "$T/wt-locked" "YES clean - unknown hold-locked"
 
 run ok "$T" --activity "$T/missing.tsv" "$main"
 layout "a missing --activity file keeps the layout"
@@ -182,6 +205,7 @@ for forge in fail garbage absent; do
 	bounded "$what: no row is safe"
 	expect "$what: (1) is capped at review" "$T/wt" "YES clean ? inactive review"
 	expect "$what: (7) is capped at review" "$T/with spaces/wt 7" "YES clean ? inactive review"
+	expect "$what: a lock outranks the review cap" "$T/wt locked" "YES clean ? inactive hold-locked"
 done
 
 # The audit only reports. Every worktree and its user files are still there.
