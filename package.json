@@ -1,0 +1,20 @@
+{
+	"name": "omp-pstack",
+	"version": "0.15.50",
+	"description": "pstack engineering workflows for Oh My Pi, maintained against cursor/plugins",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/maykonmichel/omp-pstack.git"
+	},
+	"omp": {},
+	"files": [
+		"skills",
+		"agents",
+		"assets",
+		"docs/guide",
+		"docs/upstream.md",
+		"README.md",
+		"LICENSE"
+	]
+}
